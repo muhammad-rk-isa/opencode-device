@@ -1,6 +1,6 @@
 {
 	"name": "opencode-device",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"description": "Interactive iOS Simulator & Android Emulator panel plugin for OpenCode Desktop (Rune native ui.surface)",
 	"keywords": [
 		"agent-device",
