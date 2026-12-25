@@ -42,7 +42,7 @@ bun run release patch   # or minor | major | X.Y.Z
 git push origin main --follow-tags
 ```
 
-Pushing a `v*.*.*` tag triggers GitHub Actions to run all checks, publish to npm with provenance, and create a GitHub Release with auto-generated notes.
+Pushing a `v*.*.*` tag triggers GitHub Actions to run all checks, publish to npm via OIDC Trusted Publishing (with provenance, no stored `NPM_TOKEN`), and create a GitHub Release with auto-generated notes.
 
 ## License
 
