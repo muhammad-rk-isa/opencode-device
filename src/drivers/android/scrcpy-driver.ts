@@ -65,6 +65,51 @@ import {
 const REMOTE_SERVER_PATH = "/data/local/tmp/scrcpy-server.jar";
 
 /**
+ * Build FFmpeg arguments for transcoding scrcpy's raw Annex-B H.264 stream into
+ * low-latency MJPEG frames.
+ *
+ * Important: Do NOT pass `-fflags nobuffer` here — `AVFMT_FLAG_NOBUFFER` discards
+ * packets read during `avformat_find_stream_info()`, which drops the initial IDR
+ * keyframe(s) and leaves the H.264 decoder waiting indefinitely for the next IDR
+ * (emitting 0 frames on static screens or until the next keyframe interval).
+ */
+export function buildFfmpegArgs(): string[] {
+	return [
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-flags",
+		"low_delay",
+		"-threads",
+		"1",
+		"-probesize",
+		"32",
+		"-analyzeduration",
+		"0",
+		"-f",
+		"h264",
+		"-i",
+		"pipe:0",
+		"-an",
+		"-threads",
+		"1",
+		"-vf",
+		"setpts=N/FR/TB",
+		"-fps_mode",
+		"passthrough",
+		"-strict",
+		"-1",
+		"-f",
+		"mjpeg",
+		"-q:v",
+		"5",
+		"-flush_packets",
+		"1",
+		"pipe:1",
+	];
+}
+
+/**
  * With `adb forward`, TCP `connect` succeeds immediately even before `scrcpy-server`
  * has bound `localabstract:scrcpy_<scid>`, and adb immediately closes the socket
  * with 0 bytes. In scrcpy `tunnel_forward=true`, the server writes 1 dummy byte (0x00)
@@ -398,46 +443,10 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 			this.orientation = width > height ? "landscape_left" : "portrait";
 		}
 
-		const ffmpeg = spawn(
-			ffmpegBin,
-			[
-				"-hide_banner",
-				"-loglevel",
-				"error",
-				"-fflags",
-				"nobuffer",
-				"-flags",
-				"low_delay",
-				"-threads",
-				"1",
-				"-probesize",
-				"32768",
-				"-analyzeduration",
-				"0",
-				"-f",
-				"h264",
-				"-i",
-				"pipe:0",
-				"-an",
-				"-vf",
-				"setpts=N/FR/TB",
-				"-fps_mode",
-				"passthrough",
-				"-strict",
-				"-1",
-				"-f",
-				"mjpeg",
-				"-q:v",
-				"5",
-				"-flush_packets",
-				"1",
-				"pipe:1",
-			],
-			{
-				env: buildDeviceEnv(),
-				stdio: ["pipe", "pipe", "pipe"],
-			}
-		);
+		const ffmpeg = spawn(ffmpegBin, buildFfmpegArgs(), {
+			env: buildDeviceEnv(),
+			stdio: ["pipe", "pipe", "pipe"],
+		});
 
 		this.ffmpegProc = ffmpeg;
 
