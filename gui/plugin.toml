@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "opencode-device"
+name = "Device"
+version = "1.0.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Interactive iOS Simulators, Android Emulators, and physical Android devices rendered natively via Rune GPU ui.surface."
+capabilities = ["server-rpc", "network"]

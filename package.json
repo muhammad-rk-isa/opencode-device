@@ -1,0 +1,67 @@
+{
+	"name": "opencode-device",
+	"version": "1.0.0",
+	"description": "Interactive iOS Simulator & Android Emulator panel plugin for OpenCode Desktop (Rune native ui.surface)",
+	"keywords": [
+		"agent-device",
+		"android",
+		"emulator",
+		"ios",
+		"opencode",
+		"opencode-plugin",
+		"scrcpy",
+		"simulator"
+	],
+	"homepage": "https://github.com/Muhammad-RK-Isa/opencode-device#readme",
+	"bugs": {
+		"url": "https://github.com/Muhammad-RK-Isa/opencode-device/issues"
+	},
+	"license": "MIT",
+	"author": "Muhammad Isa",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Muhammad-RK-Isa/opencode-device.git"
+	},
+	"files": [
+		"src",
+		"gui",
+		"!gui/tsconfig.json"
+	],
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./rpc": "./src/rpc.ts",
+		"./gui-experimental": "./gui/plugin.toml"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"check": "vp check --continue-on-error",
+		"check:version": "bun scripts/check-version.ts",
+		"fix": "vp check --fix",
+		"format": "vp fmt",
+		"hooks:setup": "vp config --no-agent",
+		"lint": "vp lint",
+		"prepare": "vp config --no-agent",
+		"release": "bun scripts/release.ts",
+		"staged": "vp staged",
+		"test": "bun test",
+		"typecheck": "tsc --noEmit",
+		"typecheck:gui": "tsc -p gui/tsconfig.json --noEmit"
+	},
+	"dependencies": {
+		"@opencode/plugin": "2.6.7",
+		"agent-device": "^0.22.14",
+		"ws": "^8.18.0"
+	},
+	"devDependencies": {
+		"@types/bun": "^1.5.0",
+		"@types/node": "^22.0.0",
+		"@types/ws": "^8.18.0",
+		"typescript": "^5.8.0",
+		"ultracite": "^8.4.2",
+		"vite-plus": "^1.12.0"
+	},
+	"packageManager": "bun@1.5.0"
+}
