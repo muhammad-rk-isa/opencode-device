@@ -32,6 +32,9 @@ interface ManagedStream {
 	driver: DeviceDriver;
 	active: ActiveDeviceStream | null;
 	starting: Promise<void> | null;
+	generation: number;
+	reconnectTimer: ReturnType<typeof setTimeout> | null;
+	consecutiveFailures: number;
 	clients: Set<ClientSlot>;
 	latestEnvelope: Buffer | null;
 	latestStatus: BridgeStatusMessage;
@@ -199,6 +202,13 @@ export class DeviceBridgeServer {
 					return;
 				}
 
+				if (managed.reconnectTimer) {
+					clearTimeout(managed.reconnectTimer);
+					managed.reconnectTimer = null;
+				}
+
+				managed.generation++;
+
 				if (managed.fpsTimer) {
 					clearInterval(managed.fpsTimer);
 					managed.fpsTimer = null;
@@ -265,6 +275,9 @@ export class DeviceBridgeServer {
 				driver: resolved.driver,
 				active: null,
 				starting: null,
+				generation: 0,
+				reconnectTimer: null,
+				consecutiveFailures: 0,
 				clients: new Set(),
 				latestEnvelope: null,
 				latestStatus: {
@@ -337,10 +350,18 @@ export class DeviceBridgeServer {
 		maxFps: number,
 		maxDimension: number
 	): void {
+		if (managed.reconnectTimer) {
+			clearTimeout(managed.reconnectTimer);
+			managed.reconnectTimer = null;
+		}
+
 		if (managed.fpsTimer) {
 			clearInterval(managed.fpsTimer);
 			managed.fpsTimer = null;
 		}
+
+		const gen = ++managed.generation;
+		let closedBeforeResolve = false;
 
 		managed.fpsTimer = setInterval(() => {
 			managed.latestStatus.fps = managed.frameCountWindow;
@@ -353,6 +374,14 @@ export class DeviceBridgeServer {
 				{ maxFps, maxDimension },
 				{
 					onFrame: (frame) => {
+						if (
+							managed.generation !== gen ||
+							this.streams.get(managed.key) !== managed
+						) {
+							return;
+						}
+
+						managed.consecutiveFailures = 0;
 						managed.frameCountWindow++;
 						managed.latestStatus.width = frame.width;
 						managed.latestStatus.height = frame.height;
@@ -372,6 +401,13 @@ export class DeviceBridgeServer {
 						}
 					},
 					onStatus: (st) => {
+						if (
+							managed.generation !== gen ||
+							this.streams.get(managed.key) !== managed
+						) {
+							return;
+						}
+
 						managed.latestStatus = {
 							...managed.latestStatus,
 							state: st.state,
@@ -383,7 +419,21 @@ export class DeviceBridgeServer {
 						this.broadcastStatus(managed);
 					},
 					onClose: (reason) => {
+						if (
+							managed.generation !== gen ||
+							this.streams.get(managed.key) !== managed
+						) {
+							return;
+						}
+
+						closedBeforeResolve = true;
+						const prev = managed.active;
 						managed.active = null;
+
+						if (prev) {
+							void prev.stop().catch(() => {});
+						}
+
 						managed.latestStatus = {
 							...managed.latestStatus,
 							state: "reconnecting",
@@ -392,13 +442,26 @@ export class DeviceBridgeServer {
 						};
 						this.broadcastStatus(managed);
 
-						// Auto-reconnect if clients are still attached
+						// Auto-reconnect if clients are still attached (with capped backoff and single timer)
 						if (
 							managed.clients.size > 0 &&
 							this.streams.get(managed.key) === managed
 						) {
-							setTimeout(() => {
+							if (managed.reconnectTimer) {
+								clearTimeout(managed.reconnectTimer);
+							}
+
+							const backoffMs = Math.min(
+								10_000,
+								1200 * 2 ** Math.min(managed.consecutiveFailures, 4)
+							);
+							managed.consecutiveFailures++;
+
+							managed.reconnectTimer = setTimeout(() => {
+								managed.reconnectTimer = null;
+
 								if (
+									managed.generation === gen &&
 									managed.clients.size > 0 &&
 									!managed.active &&
 									!managed.starting &&
@@ -406,14 +469,18 @@ export class DeviceBridgeServer {
 								) {
 									this.startManagedStream(managed, maxFps, maxDimension);
 								}
-							}, 1200);
+							}, backoffMs);
 						}
 					},
 				}
 			)
 			.then((active) => {
-				if (this.streams.get(managed.key) !== managed) {
-					active.stop().catch(() => {});
+				if (
+					closedBeforeResolve ||
+					managed.generation !== gen ||
+					this.streams.get(managed.key) !== managed
+				) {
+					void active.stop().catch(() => {});
 
 					return;
 				}
@@ -421,6 +488,13 @@ export class DeviceBridgeServer {
 				managed.active = active;
 			})
 			.catch((error) => {
+				if (
+					managed.generation !== gen ||
+					this.streams.get(managed.key) !== managed
+				) {
+					return;
+				}
+
 				managed.latestStatus = {
 					...managed.latestStatus,
 					state: "error",
@@ -430,7 +504,9 @@ export class DeviceBridgeServer {
 				this.broadcastStatus(managed);
 			})
 			.finally(() => {
-				managed.starting = null;
+				if (managed.generation === gen) {
+					managed.starting = null;
+				}
 			});
 	}
 
@@ -538,6 +614,12 @@ export class DeviceBridgeServer {
 		}
 
 		this.streams.delete(key);
+		managed.generation++;
+
+		if (managed.reconnectTimer) {
+			clearTimeout(managed.reconnectTimer);
+			managed.reconnectTimer = null;
+		}
 
 		if (managed.parkTimer) {
 			clearTimeout(managed.parkTimer);

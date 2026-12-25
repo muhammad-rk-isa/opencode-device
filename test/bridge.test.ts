@@ -12,6 +12,7 @@ import type {
 	DeviceDriver,
 	StreamCallbacks,
 } from "../src/drivers/types";
+import { DevicePool } from "../src/pool";
 import type {
 	DeviceSummary,
 	KeyInput,
@@ -21,8 +22,10 @@ import type {
 
 function createMockDriver() {
 	const events: { kind: string; payload: unknown }[] = [];
+	const allCallbacks: StreamCallbacks[] = [];
 	let callbacks: StreamCallbacks | null = null;
 	let startedCount = 0;
+	let stopCount = 0;
 	let lastOpts: { maxFps: number; maxDimension: number } | null = null;
 
 	const active: ActiveDeviceStream = {
@@ -35,6 +38,7 @@ function createMockDriver() {
 		sendButton: (button) => events.push({ kind: "button", payload: button }),
 		rotate: (o) => events.push({ kind: "rotate", payload: o }),
 		stop: async () => {
+			stopCount++;
 			events.push({ kind: "stop", payload: true });
 		},
 	};
@@ -48,6 +52,7 @@ function createMockDriver() {
 			startedCount++;
 			lastOpts = opts;
 			callbacks = cb;
+			allCallbacks.push(cb);
 			cb.onStatus({
 				state: "streaming",
 				inputReady: true,
@@ -84,7 +89,9 @@ function createMockDriver() {
 	return {
 		driver,
 		events,
+		allCallbacks,
 		getStartedCount: () => startedCount,
+		getStopCount: () => stopCount,
 		getLastOpts: () => lastOpts,
 		emitFrame: (tagByte: number, w = 360, h = 780) => {
 			callbacks?.onFrame({
@@ -292,5 +299,86 @@ describe("DeviceBridgeServer", () => {
 		expect(ws.readyState).toBe(WebSocket.OPEN);
 
 		ws.close();
+	});
+
+	test("stops dying stream on onClose and ignores stale onClose callbacks from previous generations", async () => {
+		const mock = createMockDriver();
+
+		const device: DeviceSummary = {
+			hostId: "local",
+			id: "mock-emu-1",
+			platform: "android",
+			name: "Mock Pixel",
+			version: "Android 15",
+			booted: true,
+			physical: false,
+		};
+
+		bridge = new DeviceBridgeServer((hostId, deviceId) => {
+			if (hostId === "local" && deviceId === "mock-emu-1") {
+				return {
+					device,
+					driver: mock.driver,
+					maxFps: 60,
+					maxDimension: 1080,
+				};
+			}
+
+			return null;
+		});
+
+		const wsUrl = await bridge.start();
+		const ws = new WebSocket(
+			`${wsUrl}/stream/local/mock-emu-1?token=${bridge.token}`
+		);
+
+		await new Promise<void>((resolve, reject) => {
+			ws.on("open", () => {
+				resolve();
+			});
+			ws.on("error", reject);
+		});
+		await new Promise((r) => setTimeout(r, 40));
+
+		expect(mock.getStartedCount()).toBe(1);
+		const firstCb = mock.allCallbacks[0];
+
+		// Restart stream so generation advances to 2
+		await bridge.restartAllStreams();
+		await new Promise((r) => setTimeout(r, 40));
+		expect(mock.getStartedCount()).toBe(2);
+		expect(mock.getStopCount()).toBe(1);
+		expect(bridge.getActiveStream("local", "mock-emu-1")).not.toBeNull();
+
+		// Stale onClose from generation 1 must be completely ignored
+		firstCb.onClose?.("stale scrcpy video socket closed");
+		expect(bridge.getActiveStream("local", "mock-emu-1")).not.toBeNull();
+		expect(mock.getStopCount()).toBe(1);
+
+		// Current generation onClose must stop the active stream and clear it
+		const secondCb = mock.allCallbacks[1];
+		secondCb.onClose?.("ffmpeg exited (1)");
+		expect(bridge.getActiveStream("local", "mock-emu-1")).toBeNull();
+		expect(mock.getStopCount()).toBe(2);
+
+		// Duplicate onClose from the same generation must not call stop() again
+		secondCb.onClose?.("scrcpy-server exited (1)");
+		expect(mock.getStopCount()).toBe(2);
+
+		ws.close();
+	});
+
+	test("DevicePool.init deduplicates concurrent calls so bridgeWsUrl is always ready", async () => {
+		const pool = new DevicePool();
+		try {
+			const [r1, r2] = await Promise.all([
+				pool.init().then(() => pool.getState().bridgeWsUrl),
+				pool.init().then(() => pool.getState().bridgeWsUrl),
+			]);
+			expect(r1).toMatch(/^ws:\/\/127\.0\.0\.1:\d+$/);
+			expect(r2).toBe(r1);
+		} finally {
+			await pool.dispose();
+		}
 	});
 });

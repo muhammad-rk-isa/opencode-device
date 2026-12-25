@@ -15,13 +15,12 @@ import type {
 	ScrollInput,
 	TouchInput,
 } from "../../types";
-import { JpegStreamParser, parsePngDimensions } from "../jpeg-parser";
+import { JpegStreamParser } from "../jpeg-parser";
 import { clamp01 } from "../orientation";
 import {
 	SCRCPY_VERSION,
 	buildDeviceEnv,
 	ensureScrcpyServerJar,
-	execBuffer,
 	execText,
 	findFreePort,
 	resolveBinary,
@@ -188,8 +187,6 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 	private orientation: DeviceOrientation = "portrait";
 	private clipboardSeq = 1n;
 	private pinchActive = false;
-	private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-	private useFallback = false;
 
 	constructor(
 		private readonly serial: string,
@@ -208,33 +205,32 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 			backend: "scrcpy",
 		});
 
-		const hasFfmpeg = Boolean(resolveBinary("ffmpeg"));
+		const ffmpegBin = resolveBinary("ffmpeg");
 
-		if (hasFfmpeg) {
-			try {
-				await this.startScrcpy();
-
-				return;
-			} catch (error) {
-				if (this.stopped) {
-					return;
-				}
-				const msg = error instanceof Error ? error.message : String(error);
-				await this.cleanupScrcpy();
-				this.callbacks.onStatus({
-					state: "reconnecting",
-					detail: `scrcpy unavailable (${msg}); falling back to ADB capture…`,
-					inputReady: true,
-					orientation: this.orientation,
-					backend: "adb-fallback",
-				});
-			}
+		if (!ffmpegBin) {
+			throw new Error(
+				"ffmpeg is required for Android video streaming. Install ffmpeg and ensure it is available in PATH."
+			);
 		}
 
-		await this.startAdbFallback();
+		try {
+			await this.startScrcpy(ffmpegBin);
+
+			if (this.stopped) {
+				await this.cleanupScrcpy();
+			}
+		} catch (error) {
+			await this.cleanupScrcpy();
+
+			if (this.stopped) {
+				return;
+			}
+
+			throw error;
+		}
 	}
 
-	private async startScrcpy(): Promise<void> {
+	private async startScrcpy(ffmpegBin: string): Promise<void> {
 		const jarPath = await ensureScrcpyServerJar();
 
 		const pushRes = await execText(
@@ -403,7 +399,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 		}
 
 		const ffmpeg = spawn(
-			"ffmpeg",
+			ffmpegBin,
 			[
 				"-hide_banner",
 				"-loglevel",
@@ -423,6 +419,8 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 				"-i",
 				"pipe:0",
 				"-an",
+				"-vf",
+				"setpts=N/FR/TB",
 				"-fps_mode",
 				"passthrough",
 				"-strict",
@@ -545,88 +543,29 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 		ffmpeg.stdin?.on("error", () => {
 			// ignore EPIPE if ffmpeg exits
 		});
-		ffmpeg.on("exit", (code) => {
-			if (!this.stopped) {
-				this.callbacks.onClose?.(
-					`ffmpeg exited (${code})${ffmpegErr ? `: ${ffmpegErr.trim()}` : ""}`
-				);
-			}
-		});
-
-		videoSock.on("close", () => {
-			if (!this.stopped) {
-				this.callbacks.onClose?.("scrcpy video socket closed");
-			}
-		});
-
-		proc.on("exit", (code) => {
-			if (!this.stopped) {
-				this.callbacks.onClose?.(`scrcpy-server exited (${code})`);
-			}
-		});
-	}
-
-	private async startAdbFallback(): Promise<void> {
-		this.useFallback = true;
-		const size = await getAndroidScreenSize(this.serial);
-		this.screenWidth = size.width;
-		this.screenHeight = size.height;
-		this.orientation = size.width > size.height ? "landscape_left" : "portrait";
-
-		this.callbacks.onStatus({
-			state: "streaming",
-			detail: "ADB screencap fallback mode",
-			inputReady: true,
-			orientation: this.orientation,
-			backend: "adb-fallback",
-		});
-
-		const hasFfmpeg = Boolean(resolveBinary("ffmpeg"));
-
-		const tick = async () => {
+		const handleUnexpectedClose = (reason: string) => {
 			if (this.stopped) {
 				return;
 			}
 
-			try {
-				const png = await execBuffer(
-					"adb",
-					["-s", this.serial, "exec-out", "screencap", "-p"],
-					10_000
-				);
-
-				if (this.stopped) {
-					return;
-				}
-
-				const dims = parsePngDimensions(png);
-
-				if (dims.width > 0 && dims.height > 0) {
-					this.screenWidth = dims.width;
-					this.screenHeight = dims.height;
-					this.orientation =
-						dims.width > dims.height ? "landscape_left" : "portrait";
-				}
-
-				// Rune's Images.UpdateEncodedAsync decodes PNG directly too!
-				// We can emit PNG bytes directly if ffmpeg isn't present.
-				const payload = hasFfmpeg ? png : png;
-				this.callbacks.onFrame({
-					jpeg: payload,
-					width: this.screenWidth,
-					height: this.screenHeight,
-					orientation: this.orientation,
-				});
-			} catch {
-				// retry on next tick
-			}
-
-			if (!this.stopped) {
-				this.fallbackTimer = setTimeout(tick, 100);
-			}
+			this.stopped = true;
+			void this.cleanupScrcpy();
+			this.callbacks.onClose?.(reason);
 		};
 
-		tick();
+		ffmpeg.on("exit", (code) => {
+			handleUnexpectedClose(
+				`ffmpeg exited (${code})${ffmpegErr ? `: ${ffmpegErr.trim()}` : ""}`
+			);
+		});
+
+		videoSock.on("close", () => {
+			handleUnexpectedClose("scrcpy video socket closed");
+		});
+
+		proc.on("exit", (code) => {
+			handleUnexpectedClose(`scrcpy-server exited (${code})`);
+		});
 	}
 
 	private writeControl(buf: Buffer): boolean {
@@ -655,7 +594,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 					? AMOTION_EVENT_ACTION_UP
 					: AMOTION_EVENT_ACTION_MOVE;
 
-		if (!this.useFallback && this.controlSock && !this.controlSock.destroyed) {
+		if (this.controlSock && !this.controlSock.destroyed) {
 			this.writeControl(
 				encodeTouchEvent({
 					action,
@@ -721,7 +660,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 	}
 
 	public sendScroll(input: ScrollInput): void {
-		if (!this.useFallback && this.controlSock && !this.controlSock.destroyed) {
+		if (this.controlSock && !this.controlSock.destroyed) {
 			// Normalize pixel/point deltas into [-1, 1] scroll ticks
 			const hscroll = Math.max(-1, Math.min(1, -input.dx / 120));
 			const vscroll = Math.max(-1, Math.min(1, -input.dy / 120));
@@ -782,7 +721,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 		) {
 			const text = input.text && input.text.length > 0 ? input.text : input.key;
 
-			if (!this.useFallback && this.writeControl(encodeTextEvent(text))) {
+			if (this.writeControl(encodeTextEvent(text))) {
 				return;
 			}
 
@@ -815,10 +754,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 			metastate |= AMETA_META_ON;
 		}
 
-		if (
-			!this.useFallback &&
-			this.writeControl(encodeKeycodeEvent({ action, keycode, metastate }))
-		) {
+		if (this.writeControl(encodeKeycodeEvent({ action, keycode, metastate }))) {
 			return;
 		}
 
@@ -836,7 +772,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 			return;
 		}
 
-		if (!this.useFallback && this.controlSock && !this.controlSock.destroyed) {
+		if (this.controlSock && !this.controlSock.destroyed) {
 			// Use SET_CLIPBOARD with paste=true for multi-char / UTF-8 reliability
 			if (text.length > 1 || /[^\u0020-\u007E]/.test(text)) {
 				this.writeControl(encodeSetClipboard(this.clipboardSeq++, text, true));
@@ -859,12 +795,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 	}
 
 	public sendButton(button: ButtonName): void {
-		if (
-			button === "back" &&
-			!this.useFallback &&
-			this.controlSock &&
-			!this.controlSock.destroyed
-		) {
+		if (button === "back" && this.controlSock && !this.controlSock.destroyed) {
 			this.writeControl(encodeBackOrScreenOn(AKEY_EVENT_ACTION_DOWN));
 			this.writeControl(encodeBackOrScreenOn(AKEY_EVENT_ACTION_UP));
 
@@ -887,7 +818,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 			return;
 		}
 
-		if (!this.useFallback && this.controlSock && !this.controlSock.destroyed) {
+		if (this.controlSock && !this.controlSock.destroyed) {
 			this.writeControl(
 				encodeKeycodeEvent({ action: AKEY_EVENT_ACTION_DOWN, keycode })
 			);
@@ -906,7 +837,7 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 	}
 
 	public rotate(): void {
-		if (!this.useFallback && this.writeControl(encodeRotateDevice())) {
+		if (this.writeControl(encodeRotateDevice())) {
 			return;
 		}
 
@@ -940,23 +871,61 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 		}
 
 		if (this.ffmpegProc) {
+			const proc = this.ffmpegProc;
+			this.ffmpegProc = null;
+
 			try {
-				this.ffmpegProc.kill("SIGTERM");
+				proc.stdin?.end();
 			} catch {
 				// ignore
 			}
 
-			this.ffmpegProc = null;
+			try {
+				proc.stdin?.destroy();
+			} catch {
+				// ignore
+			}
+
+			try {
+				proc.kill("SIGTERM");
+			} catch {
+				// ignore
+			}
+
+			if (proc.exitCode === null) {
+				setTimeout(() => {
+					if (proc.exitCode === null) {
+						try {
+							proc.kill("SIGKILL");
+						} catch {
+							// ignore
+						}
+					}
+				}, 1500).unref();
+			}
 		}
 
 		if (this.serverProc) {
+			const proc = this.serverProc;
+			this.serverProc = null;
+
 			try {
-				this.serverProc.kill("SIGTERM");
+				proc.kill("SIGTERM");
 			} catch {
 				// ignore
 			}
 
-			this.serverProc = null;
+			if (proc.exitCode === null) {
+				setTimeout(() => {
+					if (proc.exitCode === null) {
+						try {
+							proc.kill("SIGKILL");
+						} catch {
+							// ignore
+						}
+					}
+				}, 1500).unref();
+			}
 		}
 
 		if (this.localPort !== null) {
@@ -972,11 +941,6 @@ class ScrcpyAndroidStream implements ActiveDeviceStream {
 
 	public async stop(): Promise<void> {
 		this.stopped = true;
-
-		if (this.fallbackTimer) {
-			clearTimeout(this.fallbackTimer);
-			this.fallbackTimer = null;
-		}
 
 		await this.cleanupScrcpy();
 	}

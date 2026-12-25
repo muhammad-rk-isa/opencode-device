@@ -12,7 +12,7 @@ export const SCRCPY_SERVER_URL =
 	"https://github.com/Genymobile/scrcpy/releases/download/v3.1/scrcpy-server-v3.1";
 
 export const SCRCPY_SERVER_SHA256 =
-	"a0f70b20aa4998eef65fd58be1be5e2e0b681f080227494b3446997a51f9c273";
+	"958f0944a62f23b1f33a16e9eb14844c1a04b882ca175a738c16d23cb22b86c0";
 
 export const EXPO_DEVICE_HUB_VERSION = "0.26.1";
 
@@ -301,13 +301,53 @@ export async function execBuffer(
 let scrcpyDownloadPromise: Promise<string> | null = null;
 
 /**
- * Ensures the version-pinned scrcpy-server JAR is cached locally and returns its path.
+ * Resolves the embedded scrcpy-server JAR shipped inside this plugin package.
+ */
+export function resolveBundledScrcpyServerJar(): string | null {
+	const bundledPath = path.resolve(
+		import.meta.dirname,
+		"..",
+		"..",
+		"assets",
+		`scrcpy-server-v${SCRCPY_VERSION}`
+	);
+
+	try {
+		const st = fs.statSync(bundledPath);
+
+		if (st.isFile() && st.size > 10_000) {
+			return bundledPath;
+		}
+	} catch {
+		// fall through to cached / downloaded / system fallbacks
+	}
+
+	return null;
+}
+
+/**
+ * Resolves the version-pinned scrcpy-server JAR:
+ * 1. Explicit override via `OPENCODE_DEVICE_SCRCPY_SERVER`
+ * 2. Embedded JAR bundled in this plugin package
+ * 3. Locally cached JAR (downloaded on demand with SHA-256 verification)
+ * 4. System-installed scrcpy-server as a last-resort fallback
  */
 export async function ensureScrcpyServerJar(): Promise<string> {
+	const overridePath = process.env.OPENCODE_DEVICE_SCRCPY_SERVER;
+
+	if (overridePath && fs.existsSync(overridePath)) {
+		return overridePath;
+	}
+
+	const bundled = resolveBundledScrcpyServerJar();
+
+	if (bundled) {
+		return bundled;
+	}
+
 	const dir = path.join(getToolsDir(), "scrcpy", SCRCPY_VERSION);
 	const jarPath = path.join(dir, `scrcpy-server-v${SCRCPY_VERSION}`);
 
-	// Also check system scrcpy-server locations if installed
 	const systemPaths = [
 		"/usr/share/scrcpy/scrcpy-server",
 		"/usr/local/share/scrcpy/scrcpy-server",

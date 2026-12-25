@@ -20,8 +20,10 @@ Add `opencode-device` to your OpenCode configuration (`opencode.json`):
 
 ## Prerequisites
 
+- **OpenCode:** `>= 2.6.0` (`>= 2.6.4` when paired with OpenCode Desktop)
+- **OpenCode Desktop (Rune):** `>= 2.6.4` (GUI plugin contract `1.22` and `server-rpc` capability)
 - **iOS Simulators (macOS):** Xcode + Command Line Tools (`xcrun simctl`)
-- **Android Emulators / Devices:** Android SDK Platform-Tools (`adb`), Android Emulator (`emulator`), and `scrcpy`
+- **Android Emulators / Devices:** Android SDK Platform-Tools (`adb`), Android Emulator (`emulator`), and `ffmpeg` (required for low-latency H.264 → JPEG video streaming). `scrcpy-server` is embedded directly in this plugin—no separate `scrcpy` installation is required.
 
 ## Development
 
@@ -32,17 +34,6 @@ bun run typecheck
 bun run typecheck:gui
 bun test
 ```
-
-## Releasing
-
-Versions in `package.json` and `gui/plugin.toml` are kept in lockstep. To cut a new release:
-
-```bash
-bun run release patch   # or minor | major | X.Y.Z
-git push origin main --follow-tags
-```
-
-Pushing a `v*.*.*` tag triggers GitHub Actions to run all checks, publish to npm via OIDC Trusted Publishing (with provenance, no stored `NPM_TOKEN`), and create a GitHub Release with auto-generated notes.
 
 ## License
 

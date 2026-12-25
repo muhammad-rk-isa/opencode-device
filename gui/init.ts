@@ -105,6 +105,7 @@ interface SurfaceStreamSlot {
 	lastPointerNx: number;
 	lastPointerNy: number;
 	decoding: boolean;
+	reconnecting: boolean;
 	closed: boolean;
 }
 
@@ -283,6 +284,9 @@ export default plugin.defineWindow((ctx) => {
 			return;
 		}
 
+		const prevWsUrl = serviceState?.bridgeWsUrl ?? null;
+		const prevToken = serviceState?.bridgeToken ?? null;
+
 		serviceState = {
 			hostStatus: candidate.hostStatus ?? "idle",
 			hostStatusDetail: candidate.hostStatusDetail,
@@ -304,6 +308,20 @@ export default plugin.defineWindow((ctx) => {
 			},
 			revision: typeof candidate.revision === "number" ? candidate.revision : 0,
 		};
+
+		const bridgeChanged =
+			Boolean(serviceState.bridgeWsUrl && serviceState.bridgeToken) &&
+			(serviceState.bridgeWsUrl !== prevWsUrl ||
+				serviceState.bridgeToken !== prevToken);
+
+		if (bridgeChanged) {
+			for (const slot of Object.values(slots)) {
+				if (!slot.closed && !slot.ws) {
+					slot.reconnecting = false;
+					connectSlotWs(slot);
+				}
+			}
+		}
 	}
 
 	async function rpc<T = any>(
@@ -517,6 +535,8 @@ export default plugin.defineWindow((ctx) => {
 			return;
 		}
 
+		slot.reconnecting = false;
+
 		if (slot.ws) {
 			try {
 				slot.ws.Close(1000, "reconnect");
@@ -645,13 +665,28 @@ export default plugin.defineWindow((ctx) => {
 
 			slot.ws = null;
 			slot.inputReady = false;
+			slot.reconnecting = true;
 			slot.status = "reconnecting";
 			slot.detail = "Stream disconnected, reconnecting…";
 			fire();
 			task.delay(1.2, () => {
-				if (!slot.closed && !slot.ws) {
-					connectSlotWs(slot);
+				if (slot.closed || slot.ws) {
+					return;
 				}
+
+				task.spawn(async () => {
+					const fresh = await rpc<DeviceServiceState>("getState", {});
+
+					if (fresh) {
+						applyServiceState(fresh);
+					}
+
+					slot.reconnecting = false;
+
+					if (!slot.closed && !slot.ws) {
+						connectSlotWs(slot);
+					}
+				});
 			});
 		});
 
@@ -674,7 +709,12 @@ export default plugin.defineWindow((ctx) => {
 		let slot = slots[slotKey];
 
 		if (slot && !slot.closed) {
-			if (!slot.ws && serviceState?.bridgeWsUrl && serviceState?.bridgeToken) {
+			if (
+				!slot.ws &&
+				!slot.reconnecting &&
+				serviceState?.bridgeWsUrl &&
+				serviceState?.bridgeToken
+			) {
 				connectSlotWs(slot);
 			}
 
@@ -700,6 +740,7 @@ export default plugin.defineWindow((ctx) => {
 			lastPointerNx: 0.5,
 			lastPointerNy: 0.5,
 			decoding: false,
+			reconnecting: false,
 			closed: false,
 		};
 		slots[slotKey] = slot;
@@ -2820,7 +2861,7 @@ export default plugin.defineWindow((ctx) => {
 							{ size: 11, color: "text-weak" }
 						),
 						ui.text(
-							`FFmpeg (H.264 → JPEG): ${st?.prerequisites.ffmpegAvailable ? "Ready" : "Not found (will use ADB fallback)"}`,
+							`FFmpeg (H.264 → JPEG): ${st?.prerequisites.ffmpegAvailable ? "Ready" : "Not found (required for Android streaming)"}`,
 							{ size: 11, color: "text-weak" }
 						),
 						ui.text(

@@ -159,6 +159,7 @@ class ServeSimIosStream implements ActiveDeviceStream {
 
 		proc.on("exit", (code) => {
 			if (!this.stopped) {
+				void this.stop();
 				this.callbacks.onClose?.(`serve-sim exited (${code})`);
 			}
 		});

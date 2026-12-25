@@ -66,7 +66,7 @@ export class DevicePool {
 	private bootingDevices: BootingDevice[] = [];
 	private revision = 1;
 	private refCount = 0;
-	private initialized = false;
+	private initPromise: Promise<void> | null = null;
 	private readonly listeners = new Set<DevicePoolListener>();
 	private readonly inFlightBoots = new Map<string, Promise<string>>();
 
@@ -122,25 +122,30 @@ export class DevicePool {
 	}
 
 	public async init(): Promise<void> {
-		if (this.initialized) {
-			return;
+		if (this.initPromise) {
+			return this.initPromise;
 		}
 
-		this.initialized = true;
+		this.initPromise = (async () => {
+			await ensurePrivateDir(getBaseDir());
+			await ensureAgentDeviceStateDir();
+			await this.loadSettings();
+			await this.bridge.start();
 
-		await ensurePrivateDir(getBaseDir());
-		await ensureAgentDeviceStateDir();
-		await this.loadSettings();
-		await this.bridge.start();
+			if (this.settings.enableDeviceSupport) {
+				this.hostStatus = "ready";
+				await this.refreshDevices().catch(() => {});
+			} else {
+				this.hostStatus = "disabled";
+			}
 
-		if (this.settings.enableDeviceSupport) {
-			this.hostStatus = "ready";
-			await this.refreshDevices().catch(() => {});
-		} else {
-			this.hostStatus = "disabled";
-		}
+			this.emitState();
+		})().catch((error) => {
+			this.initPromise = null;
+			throw error;
+		});
 
-		this.emitState();
+		return this.initPromise;
 	}
 
 	private async loadSettings(): Promise<void> {
@@ -691,6 +696,6 @@ export class DevicePool {
 		await this.bridge.stop();
 		await this.androidDriver.dispose();
 		await this.iosDriver.dispose();
-		this.initialized = false;
+		this.initPromise = null;
 	}
 }

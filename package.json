@@ -23,6 +23,7 @@
 		"url": "https://github.com/Muhammad-RK-Isa/opencode-device.git"
 	},
 	"files": [
+		"assets",
 		"src",
 		"gui",
 		"!gui/tsconfig.json"
